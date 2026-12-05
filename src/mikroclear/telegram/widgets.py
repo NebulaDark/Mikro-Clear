@@ -107,6 +107,8 @@ def send_status_widget(
     chat_id: str,
     state: str,
     timeout: int = 10,
+    *,
+    caption: str = "Mikro-Clear · оперативное состояние",
 ) -> TelegramSendResult:
     validate_widget_html(STATUS_WIDGET_HTML)
     _check_utf8_limit("chat_data", state, 1024)
@@ -117,10 +119,10 @@ def send_status_widget(
             "chat_id": chat_id,
             "html": STATUS_WIDGET_HTML,
             "chat_data": state,
-            "allow_queries": True,
-            "is_shared": False,
-            "protect_content": True,
-            "caption": "Mikro-Clear · оперативное состояние",
+            "allow_queries": "true",
+            "is_shared": "false",
+            "protect_content": "true",
+            "caption": caption,
         },
         timeout,
     )
@@ -257,9 +259,12 @@ class TelegramStatusWidgetHandler:
             self.log("Rejected unauthorized Telegram widget query")
             answer = '{"error":"unauthorized"}'
             state = None
-        elif query.get("data") != "status:v1" or not isinstance(
-            request_type, dict
-        ) or request_type.get("type") != "data":
+        elif (
+            query.get("data") != "status:v1"
+            or not isinstance(request_type, dict)
+            or request_type.get("type") != "data"
+            or "wallet_card" in request_type
+        ):
             answer = '{"error":"unsupported"}'
             state = None
         else:
