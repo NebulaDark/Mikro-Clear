@@ -84,9 +84,9 @@ class StatusWidgetTests(TestCase):
         self.assertEqual(args[1], "sendWidget")
         self.assertEqual(args[2]["chat_id"], "100")
         self.assertEqual(args[2]["chat_data"], state)
-        self.assertTrue(args[2]["protect_content"])
-        self.assertTrue(args[2]["allow_queries"])
-        self.assertFalse(args[2]["is_shared"])
+        self.assertEqual(args[2]["protect_content"], "true")
+        self.assertEqual(args[2]["allow_queries"], "true")
+        self.assertEqual(args[2]["is_shared"], "false")
 
     @patch("mikroclear.telegram.widgets._post_telegram_method")
     def test_query_response_and_state_update_use_correct_methods(self, post):
@@ -166,6 +166,21 @@ class StatusWidgetTests(TestCase):
                 "type": {"type": kind}, "data": data,
             }, auth=auth, token="fake", timeout=10))
         self.assertEqual(answer.call_count, 4)
+        edit.assert_not_called()
+
+
+    def test_widget_query_does_not_accept_wallet_context(self):
+        handler, auth, _, answer, edit = make_handler()
+        self.assertTrue(handler.handle_query({
+            "id": "q-wallet",
+            "from": {"id": 100},
+            "chat": {"id": 100, "type": "private"},
+            "type": {"type": "data", "wallet_card": {"address": "test"}},
+            "data": "status:v1",
+            "message_id": 25,
+        }, auth=auth, token="fake", timeout=10))
+        self.assertEqual(json.loads(answer.call_args.kwargs["data"]),
+                         {"error": "unsupported"})
         edit.assert_not_called()
 
     def test_failed_edit_is_best_effort_only(self):
