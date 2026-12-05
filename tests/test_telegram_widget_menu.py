@@ -36,7 +36,7 @@ class WidgetMenuIntegrationTests(TestCase):
         menu, auth, widget = self.make_menu()
         send = Mock(return_value=TelegramSendResult(ok=True))
         self.assertTrue(menu.handle_message(
-            text="🛡 Mikro-Clear", chat_id="100", user_id="100", auth=auth,
+            text="🛡 Mikro-Clear", chat_id="100", user_id="100", auth=auth, chat_type="private",
             send_message=send, token="test-token", timeout=7,
         ))
         markup = json.dumps(send.call_args.kwargs["reply_markup"])
@@ -47,7 +47,7 @@ class WidgetMenuIntegrationTests(TestCase):
         menu, auth, widget = self.make_menu()
         send = Mock(return_value=TelegramSendResult(ok=True))
         self.assertTrue(menu.handle_message(
-            text="🛡 Mikro-Clear", chat_id="-100", user_id="100", auth=auth,
+            text="🛡 Mikro-Clear", chat_id="-100", user_id="100", auth=auth, chat_type="group",
             send_message=send, token="test-token", timeout=7,
         ))
         markup = json.dumps(send.call_args.kwargs["reply_markup"])

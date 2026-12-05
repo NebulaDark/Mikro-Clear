@@ -20,6 +20,7 @@ class StatusSnapshot:
     telegram_whitelist_control_enabled: bool = False
     dynamic_whitelist_file: str = ""
     managed_whitelist_count: int = 0
+    collected_at: int | None = None
 
 
 def format_duration(seconds: int) -> str:

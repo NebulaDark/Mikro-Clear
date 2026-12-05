@@ -15,11 +15,12 @@ def build_status_snapshot(
     bot_settings_factory: Callable[[], BotSettings] = BotSettings.from_env,
     managed_whitelist_count: int = 0,
 ) -> StatusSnapshot:
+    collected_at = now()
     connected_at = float(getattr(router_client, "connected_at", 0.0) or 0.0)
     connected = bool(getattr(router_client, "api", None))
-    connected_seconds = int(now() - connected_at) if connected and connected_at else 0
+    connected_seconds = int(collected_at - connected_at) if connected and connected_at else 0
     return StatusSnapshot(
-        uptime_seconds=int(now() - service_start_time),
+        uptime_seconds=max(0, int(collected_at - service_start_time)),
         routeros_connected=connected,
         routeros_connected_seconds=connected_seconds,
         eve_path=settings.filepath,
@@ -33,6 +34,7 @@ def build_status_snapshot(
         ),
         dynamic_whitelist_file=settings.dynamic_whitelist_file,
         managed_whitelist_count=int(managed_whitelist_count),
+        collected_at=int(collected_at),
     )
 
 

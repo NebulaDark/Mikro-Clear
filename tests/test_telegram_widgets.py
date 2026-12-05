@@ -60,7 +60,7 @@ class StatusWidgetTests(TestCase):
         self.assertEqual(
             parsed,
             {"v": 1, "router": True, "uptime": 3661,
-             "monitor": False, "exceptions": 7},
+             "monitor": False, "exceptions": 7, "collected_at": None},
         )
         self.assertNotIn("192.168.", state)
         self.assertNotIn("/var/lib/", state)
@@ -75,7 +75,7 @@ class StatusWidgetTests(TestCase):
         with self.assertRaises(ValueError):
             validate_widget_html("x" * 32769)
 
-    @patch("mikroclear.telegram.widgets._post_telegram_method")
+    @patch("mikroclear.telegram.widget_transport._post_telegram_method")
     def test_send_uses_widget_api_and_protects_content(self, post):
         post.return_value = TelegramSendResult(ok=True)
         state = status_widget_data(snapshot())
@@ -88,7 +88,7 @@ class StatusWidgetTests(TestCase):
         self.assertEqual(args[2]["allow_queries"], "true")
         self.assertEqual(args[2]["is_shared"], "false")
 
-    @patch("mikroclear.telegram.widgets._post_telegram_method")
+    @patch("mikroclear.telegram.widget_transport._post_telegram_method")
     def test_query_response_and_state_update_use_correct_methods(self, post):
         post.return_value = TelegramSendResult(ok=True)
         answer_status_widget_query("fake", "qid", '{"v":1}')
@@ -97,6 +97,30 @@ class StatusWidgetTests(TestCase):
         edit_status_widget_data("fake", "100", 42, '{"v":1}')
         self.assertEqual(post.call_args.args[1], "editMessageWidgetData")
         self.assertEqual(post.call_args.args[2]["message_id"], 42)
+
+    @patch("mikroclear.telegram.notify.requests.post")
+    def test_transport_checks_bot_api_envelope_and_retry_after(self, post):
+        response = Mock(status_code=200, text="synthetic", headers={"Retry-After": "41"})
+        response.json.return_value = {
+            "ok": False, "error_code": 429, "parameters": {"retry_after": 25},
+        }
+        post.return_value = response
+        result = answer_status_widget_query("fake", "qid", "{}")
+        self.assertFalse(result.ok)
+        self.assertEqual(result.status_code, 429)
+        self.assertEqual(result.retry_after, 41)
+
+    def test_rejected_send_falls_back_to_allowlisted_text(self):
+        handler, auth, send, _, _ = make_handler()
+        send.return_value = TelegramSendResult(ok=False, status_code=404)
+        handler.send_text = Mock(return_value=TelegramSendResult(ok=True))
+        handler.handle_message(
+            text="/widget", chat_id="100", user_id="100", chat_type="private",
+            auth=auth, token="fake", timeout=10,
+        )
+        text = handler.send_text.call_args.kwargs["text"]
+        self.assertIn("RouterOS API", text)
+        self.assertNotIn("192.168.", text)
 
     def test_widget_command_in_private_allowlisted_chat(self):
         handler, auth, send, _, _ = make_handler()
@@ -183,6 +207,46 @@ class StatusWidgetTests(TestCase):
                          {"error": "unsupported"})
         edit.assert_not_called()
 
+    def test_unavailable_snapshot_opens_card_with_null_values(self):
+        handler, auth, send, _, _ = make_handler()
+        handler.status_snapshot_factory = Mock(side_effect=RuntimeError)
+        handler.handle_message(
+            text="/widget", chat_id="100", user_id="100", chat_type="private",
+            auth=auth, token="fake", timeout=10,
+        )
+        state = json.loads(send.call_args.kwargs["state"])
+        self.assertIsNone(state["router"])
+        self.assertIsNone(state["collected_at"])
+
+    def test_rate_limited_query_is_consumed_and_cools_down(self):
+        handler, auth, _, answer, edit = make_handler()
+        answer.return_value = TelegramSendResult(
+            ok=False, status_code=429, retry_after=60, retryable=True,
+        )
+        query = {
+            "id": "q-rate", "from": {"id": 100},
+            "chat": {"id": 100, "type": "private"},
+            "message_id": 25, "type": {"type": "data"}, "data": "status:v1",
+        }
+        for query_id in ("q-rate", "q-next"):
+            self.assertTrue(handler.handle_query(
+                dict(query, id=query_id), auth=auth, token="fake", timeout=10,
+            ))
+        answer.assert_called_once()
+        edit.assert_not_called()
+
+    def test_malformed_identity_is_rejected_without_snapshot(self):
+        handler, auth, _, answer, edit = make_handler()
+        handler.status_snapshot_factory = Mock()
+        self.assertTrue(handler.handle_query({
+            "id": "q-malformed", "from": {"id": 100}, "chat": "bad",
+            "message_id": True, "type": {"type": "data"}, "data": "status:v1",
+        }, auth=auth, token="fake", timeout=10))
+        handler.status_snapshot_factory.assert_not_called()
+        edit.assert_not_called()
+        self.assertEqual(json.loads(answer.call_args.kwargs["data"]),
+                         {"error": "unauthorized"})
+
     def test_failed_edit_is_best_effort_only(self):
         handler, auth, _, answer, edit = make_handler()
         edit.side_effect = TimeoutError("offline")
@@ -227,6 +291,21 @@ class WidgetPollerTests(TestCase):
         allowed = json.loads(poller.http_get.call_args.kwargs["params"]["allowed_updates"])
         self.assertEqual(allowed, ["callback_query", "message"])
 
+    def test_polling_ignores_already_acknowledged_widget_command(self):
+        handler, _, sent, _, _ = make_handler()
+        poller = self.build_poller(handler)
+        update = {
+            "update_id": 1,
+            "message": {
+                "text": "/widget", "chat": {"id": 100, "type": "private"},
+                "from": {"id": 100},
+            },
+        }
+        poller.process_update(update)
+        poller.acknowledge_update(update)
+        poller.process_update(update)
+        sent.assert_called_once()
+
     def test_polling_routes_command_and_query_to_existing_handler(self):
         handler, _, sent, answer, _ = make_handler()
         poller = self.build_poller(handler)
@@ -242,7 +321,7 @@ class WidgetPollerTests(TestCase):
             "widget_query": {
                 "id": "qid", "from": {"id": 100},
                 "chat": {"id": 100, "type": "private"},
-                "type": {"type": "data"}, "data": "status:v1",
+                "type": {"type": "data"}, "data": "status:v1", "message_id": 25,
             },
         })
         sent.assert_called_once()

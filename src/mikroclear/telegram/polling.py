@@ -17,6 +17,7 @@ from mikroclear.telegram.notify import (
     edit_telegram_message,
     edit_telegram_reply_markup,
     send_telegram_message,
+    telegram_retry_after,
 )
 
 try:
@@ -44,8 +45,8 @@ class TelegramPollingBackoff:
         self.last_logged_at = 0.0
         self.last_error_key = ""
 
-    def record_failure(self, now: float, error_key: str) -> tuple[bool, int]:
-        delay = min(self.max_seconds, self.base_seconds * (2 ** self.failure_count))
+    def record_failure(self, now: float, error_key: str, retry_after: int = 0) -> tuple[bool, int]:
+        delay = max(retry_after, min(self.max_seconds, self.base_seconds * (2 ** self.failure_count)))
         self.failure_count += 1
         self.next_poll_at = now + delay
 
@@ -155,7 +156,8 @@ class TelegramUpdatePoller:
                     f"HTTP {response.status_code}: {response.text[:120]}",
                     self.settings.telegram_token,
                 )
-                self._record_failure(error_text)
+                retry_after = telegram_retry_after(response) if response.status_code == 429 else 0
+                self._record_failure(error_text, retry_after)
                 return
 
             body = response.json()
@@ -178,6 +180,9 @@ class TelegramUpdatePoller:
         return updates
 
     def process_update(self, update: dict[str, Any]) -> None:
+        update_id = update.get("update_id")
+        if type(update_id) is int and update_id < self.update_offset:
+            return
         if self._process_widget_query(update):
             return
         if self._process_message(update):
@@ -218,8 +223,8 @@ class TelegramUpdatePoller:
         raise_for_retryable_delivery(response)
         return response
 
-    def _record_failure(self, error_text: str) -> None:
-        should_log, delay = self.backoff.record_failure(self.now(), error_text)
+    def _record_failure(self, error_text: str, retry_after: int = 0) -> None:
+        should_log, delay = self.backoff.record_failure(self.now(), error_text, retry_after)
         if should_log:
             self.log(f"Error processing Telegram updates; retry in {delay}s: {error_text}")
 
@@ -263,6 +268,7 @@ class TelegramUpdatePoller:
             return True
         if self.menu_handler is not None and self.menu_handler.handle_message(
             text=text,
+            chat_type=str(chat.get("type", "")),
             chat_id=chat_id,
             user_id=user_id,
             auth=auth,

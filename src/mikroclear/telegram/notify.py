@@ -20,11 +20,27 @@ class TelegramSendResult:
     retryable: bool = False
 
 
+def telegram_retry_after(response: Any) -> int:
+    """Прочитать задержку из Bot API и заголовка промежуточного сервера."""
+    delays = [0]
+    for read_delay in (
+        lambda: response.json()["parameters"]["retry_after"],
+        lambda: response.headers["Retry-After"],
+    ):
+        try:
+            delays.append(int(read_delay()))
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return max(delays)
+
+
 def _post_telegram_method(
     token: str,
     method: str,
     payload: dict[str, Any],
     timeout: int,
+    *,
+    validate_envelope: bool = False,
 ) -> TelegramSendResult:
     try:
         response = requests.post(
@@ -38,18 +54,23 @@ def _post_telegram_method(
             response_text=sanitize_exception_text(exc, token),
             retryable=True,
         )
-    retry_after = 0
-    if response.status_code == 429:
+    status = response.status_code
+    ok = status == 200
+    if ok and validate_envelope:
         try:
-            retry_after = int(response.json().get("parameters", {}).get("retry_after", 0))
-        except Exception:
-            retry_after = 0
+            body = response.json()
+            ok = body.get("ok") is True
+            if not ok and type(body.get("error_code")) is int:
+                status = body["error_code"]
+        except (AttributeError, ValueError):
+            ok = False
+    retry_after = telegram_retry_after(response) if status == 429 else 0
     return TelegramSendResult(
-        ok=response.status_code == 200,
-        status_code=response.status_code,
+        ok=ok,
+        status_code=status,
         response_text=mask_known_secret(response.text, token),
         retry_after=retry_after,
-        retryable=response.status_code == 429 or response.status_code >= 500,
+        retryable=status == 429 or status >= 500,
     )
 
 
