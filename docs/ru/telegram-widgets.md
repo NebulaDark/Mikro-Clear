@@ -1,159 +1,151 @@
-# Telegram Widgets — Mikro-Clear (MVP, только чтение)
+# Telegram Widgets в действующем Mikro-Clear Bot
 
-> Статус: экспериментальная функция в отдельной ветке. На SELKS не развёрнута.
-> Никаких изменений RouterOS, firewall, NAT, Mangle и address-list не выполняет.
+> Проект: feature/telegram-widgets-readonly-v1, PR #22.
+> На SELKS ещё не развёрнуто. RouterOS, SELKS, mangle, NAT и firewall не меняются.
+> Telegram Widgets (Bot API 10.4+) в production работают только в личном чате с ботом.
 
-## Активация
+## Решение: один существующий Telegram-бот
 
-Включение выполняется существующим механизмом BotSettings, через явно заданный
-список модулей. По умолчанию widgets **отключён**.
+Новый @BotFather-бот **не нужен**. Используем действующий
+`MIKROCLEAR_TELEGRAM_TOKEN`, уже настроенные уведомления о Suricata-атаках,
+RouterOS, /status, Mangle и меню. Вся интеграция использует
+**тот же** TelegramUpdatePoller / TelegramPollingWorker.
 
-Пример (подставить свои значения, реальные ID и токены не коммитить):
+Доступ к панели:
+- Личное сообщение действующему боту: `/widget`.
+- Либо `/menu` → `🛡 Mikro-Clear` → `📊 Живая панель`.
+- Кнопка `↻ Обновить статус` внутри виджета отправляет widget_query в
+  существующий polling, который отвечает через answerWidgetQuery.
+
+Никаких отдельных процессов с getUpdates для production-токена! Это создаёт
+конкуренцию за Telegram updates и может нарушить другие команды / уведомления.
+Не запускайте `widget_smoke --live` с действующим токеном; этот изолированный
+инструмент специально требует отдельного тестового бота.
+
+## Флаги и авторизация
+
+В конфигурации действующего сервиса
+`/etc/mikroclear/mikroclear.env` используются его прежние Telegram token
+и Chat ID. **Не заменять** `MIKROCLEAR_TELEGRAM_TOKEN` или
+`MIKROCLEAR_TELEGRAM_CHATID`: второй может быть ID группы уведомлений.
+
+Проверить и при необходимости **добавить** личный Telegram user ID в
+`MIKROCLEAR_BOT_ALLOWED_CHAT_IDS`. Наличие идентификатора группы в
+`MIKROCLEAR_TELEGRAM_CHATID` не даёт прав пользователю в личном чате.
+
+Опциональная настройка, при сохранении всех существующих модулей:
 
 ```dotenv
-MIKROCLEAR_TELEGRAM_ENABLE=true
 MIKROCLEAR_BOT_ENABLE=true
-MIKROCLEAR_BOT_ALLOWED_CHAT_IDS=<telegram-user-id>
-MIKROCLEAR_BOT_MODULES=status,asset_resolver,mangle_control,parental_control,whitelist_control,widgets
+MIKROCLEAR_BOT_ALLOWED_CHAT_IDS=<existing-ids>,<personal-telegram-user-id>
+MIKROCLEAR_BOT_MODULES=<existing-module-list>,widgets
 ```
 
-Перечисляйте только действительно необходимые действующие модули. В частности,
-наличие mangle_control в списке не должно заменять отдельные существующие
-предохранители записи. Дополнительные параметры Telegram и бота должны быть
-настроены согласно действующей документации.
+Здесь `<...>` — обозначения, а не значения для копирования в production.
+Нужно добавить один `widgets` к фактически используемому списку модулей, не
+перезаписывая Mangle, whitelist, parental и status. При использовании прав
+администратора разрешённый личный ID может находиться в
+`MIKROCLEAR_BOT_ADMIN_CHAT_IDS` вместо `MIKROCLEAR_BOT_ALLOWED_CHAT_IDS`.
+Нет необходимости добавлять admin-права ради read-only панели.
 
-## Как работает
+Если `MIKROCLEAR_BOT_ENABLE=false` и текущий бот используется только для
+уведомлений, включение Bot control — отдельное изменение функциональности;
+проверьте его предохранители и действующие списки разрешённых чатов.
 
-1. Пользователь открывает личный чат с ботом и отправляет команду `/widget`.
-2. Бот проверяет, что чат личный, chat_id совпадает с user_id, а пользователь
-   включён в существующий список разрешённых чатов.
-3. Бот отправляет защищённый, нерасшариваемый HTML Widget.
-4. Виджет показывает только данные уже существующего snapshot:
-   доступность API RouterOS, uptime Mikro-Clear, monitor-only и количество
-   управляемых исключений.
-5. Нажатие «Обновить статус» вызывает `TelegramWidget.request("status:v1")`.
-6. Существующий polling обрабатывает `widget_query`, проверяет права доступа,
-   тип и содержимое запроса, отвечает через `answerWidgetQuery`.
-7. При успешном ответе выполняется best-effort `editMessageWidgetData`,
-   чтобы состояние открытой карточки обновилось.
+`widgets` отсутствует в default modules: функция отключена до явного включения
+в env. Никаких изменений в настройках RouterOS не требуется.
 
-Сетевые запросы виджет напрямую не выполняет. В браузере не используется
-WebView: Telegram предоставляет ограниченную среду QuickJS.
+## Что увидит пользователь
 
-## Файлы
+Панель отображает только 4 величины из существующего snapshot:
+- доступность RouterOS API;
+- uptime процесса Mikro-Clear;
+- monitor-only / рабочий режим;
+- количество управляемых исключений.
 
-- `src/mikroclear/telegram/widgets.py` — HTML-шаблон, JSON snapshot, Bot API
-  транспорт и проверка прав пользователя.
-- `src/mikroclear/telegram/polling.py` — маршрутизация в текущем polling.
-- `src/mikroclear/runtime/providers.py` — внедрение обработчика в runtime.
-- `tests/test_telegram_widgets.py` — тесты с mock Telegram, без реального
-  RouterOS и SELKS.
+Пока нет CPU, VPN, IDS-счётчиков или IP-адресов: это последующие отдельно
+спроектированные read-only поля. Никаких команд изменения mangle или снятия
+блокировки внутри текущего виджета нет.
 
-Размеры ограничены API: HTML 32768 байт, zlib(level=9) 4096 байт;
-`chat_data` — не более 1024 байт UTF-8.
+Для группы Telegram продолжают приходить обычные уведомления. Сам Widget
+доступен только в личном чате и не пересылается.
 
-**Это не фоновый мониторинг по расписанию.** Обновление выполняется по запросу.
-Для периодического обновления потребуется реестр message_id, планировщик,
-контроль частоты и политика хранения состояния.
+## Read-only preflight на Codex VM и SELKS
 
-## Проверки
+Первый шаг на Codex VM, без доступа к production:
 
 ```bash
-PYTHONPATH=src python -m unittest discover -s tests -p test_telegram_widgets.py
+cd ~/Projects/Mikro-Clear-Widgets
+git status --short
+git fetch origin
+git log -1 --oneline origin/feature/telegram-widgets-readonly-v1
+PYTHONPATH=src .venv-widget-smoke/bin/python -m unittest discover -s tests -p 'test_telegram_widget*.py'
+.venv-widget-smoke/bin/python -m mikroclear.telegram.widget_smoke
+```
+
+Если worktree отстаёт от origin, обновлять его только после проверки
+`git status --short` и исключения незакоммиченных изменений.
+
+На SELKS только чтение до согласованного deploy:
+
+```bash
+systemctl show mikroclear.service \
+  -p ActiveState -p SubState -p ExecStart -p EnvironmentFiles -p NRestarts \
+  --no-pager
+systemctl cat mikroclear.service
+/opt/mikroclear-venv/bin/python -c 'import mikroclear; print(mikroclear.__file__)'
+```
+
+Проверить **наличие**, но не печатать значения секретов Telegram. Не копировать
+env-файл в терминальный вывод, issue, chat или PR. Текущие параметры
+`BOT_ENABLE`, `BOT_MODULES`, `BOT_ALLOWED_CHAT_IDS`,
+`BOT_ADMIN_CHAT_IDS` и `TELEGRAM_CHATID` проверяются локально оператором.
+
+## Деплой действующего бота (только после явного разрешения)
+
+1. Провести read-only preflight и убедиться, что работает ровно один poller.
+2. Зафиксировать точный SHA tested commit и создать rollback anchor (wheel,
+   прежний конфиг, существующий systemd unit и venv).
+3. Собрать candidate wheel из указанного SHA, не менять SELKS в процессе.
+4. Проверить candidate в отдельном окружении и все тесты.
+5. По согласованному окну обновить runtime штатным
+   `scripts/install-selks.sh` (см. `docs/ru/install-from-github.md`).
+6. В конфиге только дополнить allowlist user ID и modules, сохраняя текущие
+   токен, группу уведомлений, все прежние modules и safety-gates.
+7. Выполнить один согласованный restart `mikroclear.service`.
+8. Проверить `active/running`, `NRestarts=0`, отсутствие новых ошибок,
+   прежние Telegram-уведомления и работу `/status`.
+9. В личном чате с **тем же** ботом отправить `/widget`, открыть панель,
+   нажать «Обновить статус», проверить ответ и логи без секретов.
+10. При любых проблемах выполнить штатный rollback прежнего wheel/env/unit.
+
+Шаги с рестартом, изменениями production-конфига и установкой выполняются
+только после отдельного явного разрешения оператора. Никаких изменений
+`/ip firewall`, прав MikroTik или SELKS Suricata не требуется.
+
+## Проверки и откат
+
+```bash
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_telegram_widget*.py'
 PYTHONPATH=src python -m unittest discover -s tests
-python -m unittest discover -s tests -p test_telegram_widget_smoke.py
 python -m compileall -q src tests
 ```
 
-В тестах запрещены реальные вызовы Telegram API и RouterOS.
+При проблемах:
+- удалите только `widgets` из `MIKROCLEAR_BOT_MODULES` с сохранением
+  исходных значений;
+- восстановите прежний wheel/config штатным rollback;
+- проверьте `/status`, worker, alert notifications, Mangle и whitelist.
 
-## Локальный smoke-тест на Codex VM — без доступа к SELKS
-
-В этом режиме используется **отдельный тестовый Telegram-бот**. Скрипт не
-читает production-токены из конфигурации Mikro-Clear, не подключается к
-RouterOS и не запускает сервис. Реальный smoke-тест запускается вручную,
-после явного подтверждения.
-
-На VM Codex отдельным worktree, не переключая рабочую ветку проекта:
-
-    cd ~/Projects/Mikro-Clear
-    git status --short
-    git fetch origin
-    git worktree add ../Mikro-Clear-Widgets --detach \
-      origin/feature/telegram-widgets-readonly-v1
-    cd ../Mikro-Clear-Widgets
-    python3 -m venv .venv-widget-smoke
-    source .venv-widget-smoke/bin/activate
-    python -m pip install -e .
-    python -m mikroclear.telegram.widget_smoke
-
-Последняя команда — только offline: проверяет HTML и демонстрационный
-snapshot без каких-либо сетевых запросов.
-
-Для реального Telegram-тестирования:
-
-1. Создать **нового временного** бота через @BotFather и открыть личный
-   чат с ним, отправить /start.
-2. Убедиться, что ни один процесс не использует его getUpdates/webhook.
-3. Ввести токен **только локально в SSH-терминале**. Не передавать его в чат,
-   GitHub, Pull Request или логи.
-4. Запустить команду ниже. Она отправит виджет и начнёт ожидать нажатия
-   «Обновить статус». Показатели тестовые, а не реальные метрики SELKS.
-
-    read -rsp 'Токен нового тестового бота: ' MIKROCLEAR_WIDGET_TEST_BOT_TOKEN
-    echo
-    read -rp 'Ваш личный Telegram chat ID: ' MIKROCLEAR_WIDGET_TEST_CHAT_ID
-    export MIKROCLEAR_WIDGET_TEST_BOT_TOKEN
-    export MIKROCLEAR_WIDGET_TEST_CHAT_ID
-    export MIKROCLEAR_WIDGET_TEST_CONFIRM=YES
-
-    python -m mikroclear.telegram.widget_smoke --live --seconds 120
-
-    unset MIKROCLEAR_WIDGET_TEST_BOT_TOKEN
-    unset MIKROCLEAR_WIDGET_TEST_CHAT_ID
-    unset MIKROCLEAR_WIDGET_TEST_CONFIRM
-
-Успех end-to-end означает, что реально пришло сообщение Widget,
-кнопка «Обновить статус» вызвала widget_query, бот ответил
-answerWidgetQuery, а клиент отобразил обновлённые данные. После выхода
-из smoke-теста нажатие кнопки больше не будет обслуживаться: тестовый
-listener остановлен. Продакшен-бот пока не тестируется.
-
-**Скрипт откажется работать**, если не указан явный тестовый токен, указан
-не личный chat ID, токен совпадает с заданным production-токеном, не
-установлен флаг подтверждения или у тестового бота уже настроен webhook.
-Он не удаляет webhook и не меняет bot settings.
-
-Если getUpdates сообщает HTTP 409, значит с тем же тестовым ботом
-уже работает другой poller; остановите конфликтующий тестовый процесс,
-а не меняйте текущий production Mikro-Clear.
-
-## Развёртывание
-
-Перед развёртыванием необходимо проверить feature-ветку, весь набор unit-тестов,
-совместимость Telegram-клиента и протестировать Widget на отдельном тестовом
-боте в личном чате.
-
-Деплой на SELKS, перезапуск systemd и изменение production-конфигурации —
-отдельная операция, требующая явного подтверждения.
-
-## Откат
-
-1. Убрать `widgets` из `MIKROCLEAR_BOT_MODULES`.
-2. Вернуть утверждённый пакет через штатный rollback.
-3. Проверить работу Telegram-уведомлений.
-
-RouterOS менять не требуется.
+Нельзя запускать второй getUpdates на production-токене ни для smoke-теста,
+ни для диагностики. Нельзя включать write-action в ходе тестирования панели.
 
 ## Ограничения
 
-- Bot API 10.4+, поддерживаемый клиент Telegram.
-- В production Telegram Widgets пока работают только в личных чатах.
-- HTML уже отправленного виджета не изменяется — новая версия требует нового
-  сообщения.
-- Все данные являются отображаемыми пользователю, поэтому токены, пароли
-  и конфиденциальный inventory передавать нельзя.
-- Обработка запросов проходит через существующий poller; второго getUpdates нет.
+HTML виджета не изменяется после отправки; для нового HTML нужно новое
+сообщение. HTML до 32768 UTF-8 bytes / 4096 zlib(level=9), chat_data до 1024
+bytes. Запрос widget_query должен получить ответ за 15 секунд; всё
+отображаемое состояние не содержит паролей, IP inventory или токенов.
 
 Документация: https://core.telegram.org/bots/widgets
-Справочник: https://core.telegram.org/bots/api
+Bot API: https://core.telegram.org/bots/api
