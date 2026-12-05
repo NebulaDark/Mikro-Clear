@@ -80,6 +80,7 @@ def parse_menu_callback(data: Any) -> str | None:
         "mangle",
         "exceptions",
         "parental",
+        "widget",
     }:
         return route
     return route if re.fullmatch(r"exceptions:[0-9]+", route) else None
@@ -94,6 +95,14 @@ def default_menu_registry() -> MenuRegistry:
                 10,
                 "read",
                 "status",
+                lambda settings: True,
+            ),
+            MenuItem(
+                "widgets",
+                "📊 Живая панель",
+                15,
+                "read",
+                "widgets",
                 lambda settings: True,
             ),
             MenuItem(
@@ -130,6 +139,7 @@ def build_root_view(items: tuple[MenuItem, ...]) -> MenuView:
         "mangle_control": "mangle",
         "whitelist_control": "exceptions",
         "parental_control": "parental",
+        "widgets": "widget",
     }
     buttons = [
         {
