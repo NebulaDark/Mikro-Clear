@@ -39,6 +39,7 @@ from mikroclear.telegram.notify import (
 from mikroclear.telegram.polling import TelegramUpdatePoller
 from mikroclear.telegram.polling_worker import TelegramPollingWorker
 from mikroclear.telegram.unblock_handler import TelegramUnblockHandler
+from mikroclear.telegram.widgets import TelegramStatusWidgetHandler
 from mikroclear.telegram.whitelist_actions import WhitelistActionStore
 from mikroclear.telegram.whitelist_handler import TelegramWhitelistHandler
 from mikroclear.telegram.parental_handler import TelegramParentalHandler
@@ -147,6 +148,11 @@ class RuntimeProviders:
             audit=self.audit,
             log=log,
         )
+        self.widget_handler = TelegramStatusWidgetHandler(
+            bot_settings=self.bot_settings,
+            status_snapshot_factory=self.build_status_snapshot,
+            log=log,
+        )
         self.menu_handler = TelegramMenuHandler(
             self.settings,
             bot_settings=self.bot_settings,
@@ -154,6 +160,7 @@ class RuntimeProviders:
             mangle_handler=self.mangle_handler,
             whitelist_handler=self.whitelist_handler,
             parental_handler=self.parental_handler,
+            widget_handler=self.widget_handler,
             log=log,
         )
         self.pipeline = AlertPipeline(
@@ -181,6 +188,7 @@ class RuntimeProviders:
             mangle_handler=self.mangle_handler,
             whitelist_handler=self.whitelist_handler,
             parental_handler=self.parental_handler,
+            widget_handler=self.widget_handler,
             edit_message=edit_telegram_message,
             edit_reply_markup=edit_telegram_reply_markup,
         )

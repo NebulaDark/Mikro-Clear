@@ -20,6 +20,7 @@ from mikroclear.bot.menu import (
 from mikroclear.bot.modules.status import format_status
 from mikroclear.bot.settings import BotSettings
 from mikroclear.telegram.commands import raise_for_retryable_delivery
+from mikroclear.telegram.widgets import TelegramStatusWidgetHandler
 
 
 class MangleMenuAdapter(Protocol):
@@ -63,6 +64,7 @@ class TelegramMenuHandler:
         mangle_handler: MangleMenuAdapter | None = None,
         whitelist_handler: WhitelistMenuAdapter | None = None,
         parental_handler: ParentalMenuAdapter | None = None,
+        widget_handler: Any = None,
         registry: MenuRegistry | None = None,
         log: Callable[[str], None] | None = None,
     ) -> None:
@@ -72,6 +74,7 @@ class TelegramMenuHandler:
         self.mangle_handler = mangle_handler
         self.whitelist_handler = whitelist_handler
         self.parental_handler = parental_handler
+        self.widget_handler = widget_handler
         self.registry = registry or default_menu_registry()
         self.log = log or (lambda _message: None)
 
@@ -86,6 +89,7 @@ class TelegramMenuHandler:
         token: str,
         timeout: int,
         update_id: str = "",
+        chat_type: str = "",
     ) -> bool:
         value = str(text or "").strip()
         command = _command_name(value)
@@ -102,7 +106,10 @@ class TelegramMenuHandler:
         if command in {"/start", "/menu"}:
             view = MenuView("<b>Mikro-Clear</b>", build_launcher_markup())
         else:
-            view = self._root_view(chat_id=chat_id, auth=auth)
+            view = self._root_view(
+                chat_id=chat_id, auth=auth,
+                private=TelegramStatusWidgetHandler.private_authorized(chat_id, user_id, chat_type, auth),
+            )
         self._send_view(
             view,
             send_message=send_message,
@@ -150,6 +157,23 @@ class TelegramMenuHandler:
             answer_callback(callback_id, "Функция недоступна", True)
             return True
 
+        if route == "widget":
+            if not TelegramStatusWidgetHandler.private_authorized(chat_id, user_id, chat.get("type"), auth):
+                answer_callback(callback_id, "Доступно только в личном чате", True)
+                return True
+            answer_callback(callback_id, "", False)
+            assert self.widget_handler is not None
+            self.widget_handler.handle_message(
+                text="/widget",
+                chat_id=chat_id,
+                user_id=user_id,
+                chat_type="private",
+                auth=auth,
+                token=telegram_token,
+                timeout=timeout,
+            )
+            return True
+
         answer_callback(callback_id, "", False)
         view = self._view_for_route(
             route,
@@ -157,6 +181,7 @@ class TelegramMenuHandler:
             user_id=user_id,
             auth=auth,
             now=now,
+            chat_type=chat.get("type", ""),
         )
         self._edit_or_send_view(
             view,
@@ -174,6 +199,7 @@ class TelegramMenuHandler:
         *,
         chat_id: str,
         auth: BotAuth,
+        private: bool,
     ) -> tuple[MenuItem, ...]:
         visible = self.registry.visible(
             chat_id=chat_id,
@@ -196,11 +222,19 @@ class TelegramMenuHandler:
                 item.item_id == "parental_control"
                 and self.parental_handler is None
             )
+            and not (
+                item.item_id == "widgets"
+                and (
+                    self.widget_handler is None
+                    or not self.widget_handler.enabled
+                    or not private
+                )
+            )
         )
 
-    def _root_view(self, *, chat_id: str, auth: BotAuth) -> MenuView:
+    def _root_view(self, *, chat_id: str, auth: BotAuth, private: bool) -> MenuView:
         return build_root_view(
-            self._available_items(chat_id=chat_id, auth=auth)
+            self._available_items(chat_id=chat_id, auth=auth, private=private)
         )
 
     def _mangle_available(self) -> bool:
@@ -251,6 +285,12 @@ class TelegramMenuHandler:
             return self._whitelist_available()
         if route == "parental":
             return self._parental_available()
+        if route == "widget":
+            return bool(
+                self.widget_handler is not None
+                and self.widget_handler.enabled
+                and bot_module_enabled(self.bot_settings, "widgets")
+            )
         return False
 
     def _view_for_route(
@@ -261,9 +301,13 @@ class TelegramMenuHandler:
         user_id: str,
         auth: BotAuth,
         now: int,
+        chat_type: str,
     ) -> MenuView:
         if route == "root":
-            return self._root_view(chat_id=chat_id, auth=auth)
+            return self._root_view(
+                chat_id=chat_id, auth=auth,
+                private=TelegramStatusWidgetHandler.private_authorized(chat_id, user_id, chat_type, auth),
+            )
         if route == "status":
             return build_status_menu_view(show_mangle=self._mangle_available())
         if route == "status:general":

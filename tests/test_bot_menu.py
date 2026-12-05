@@ -93,6 +93,7 @@ class BotMenuTests(unittest.TestCase):
             "menu:v1:mangle": "mangle",
             "menu:v1:exceptions": "exceptions",
             "menu:v1:parental": "parental",
+            "menu:v1:widget": "widget",
             "menu:v1:exceptions:0": "exceptions:0",
             "menu:v1:exceptions:17": "exceptions:17",
         }
@@ -137,13 +138,16 @@ class BotMenuTests(unittest.TestCase):
                 "inline_keyboard": [
                     [
                         {"text": "📊 Статус", "callback_data": "menu:v1:status"},
-                        {"text": "🔀 Mangle", "callback_data": "menu:v1:mangle"},
+                        {"text": "📊 Живая панель", "callback_data": "menu:v1:widget"},
                     ],
                     [
+                        {"text": "🔀 Mangle", "callback_data": "menu:v1:mangle"},
                         {
                             "text": "🛡 Исключения",
                             "callback_data": "menu:v1:exceptions",
                         },
+                    ],
+                    [
                         {
                             "text": "📺 Родительский контроль",
                             "callback_data": "menu:v1:parental",

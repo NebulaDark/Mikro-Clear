@@ -17,6 +17,7 @@ from mikroclear.telegram.notify import (
     edit_telegram_message,
     edit_telegram_reply_markup,
     send_telegram_message,
+    telegram_retry_after,
 )
 
 try:
@@ -44,8 +45,8 @@ class TelegramPollingBackoff:
         self.last_logged_at = 0.0
         self.last_error_key = ""
 
-    def record_failure(self, now: float, error_key: str) -> tuple[bool, int]:
-        delay = min(self.max_seconds, self.base_seconds * (2 ** self.failure_count))
+    def record_failure(self, now: float, error_key: str, retry_after: int = 0) -> tuple[bool, int]:
+        delay = max(retry_after, min(self.max_seconds, self.base_seconds * (2 ** self.failure_count)))
         self.failure_count += 1
         self.next_poll_at = now + delay
 
@@ -73,6 +74,7 @@ class TelegramUpdatePoller:
         mangle_handler: Any = None,
         whitelist_handler: Any = None,
         parental_handler: Any = None,
+        widget_handler: Any = None,
         http_get: Callable[..., Any] = requests.get,
         send_message: Callable[..., Any] = send_telegram_message,
         edit_message: Callable[..., Any] = edit_telegram_message,
@@ -91,6 +93,7 @@ class TelegramUpdatePoller:
         self.mangle_handler = mangle_handler
         self.whitelist_handler = whitelist_handler
         self.parental_handler = parental_handler
+        self.widget_handler = widget_handler
         self.http_get = http_get
         self.send_message = send_message
         self.edit_message = edit_message
@@ -137,7 +140,11 @@ class TelegramUpdatePoller:
                 params={
                     "offset": self.update_offset,
                     "timeout": long_poll_seconds,
-                    "allowed_updates": ujson.dumps(["callback_query", "message"]),
+                    "allowed_updates": ujson.dumps(
+                        ["callback_query", "message", "widget_query"]
+                        if self.widget_handler is not None and self.widget_handler.enabled
+                        else ["callback_query", "message"]
+                    ),
                 },
                 timeout=max(
                     self.settings.telegram_timeout,
@@ -149,7 +156,8 @@ class TelegramUpdatePoller:
                     f"HTTP {response.status_code}: {response.text[:120]}",
                     self.settings.telegram_token,
                 )
-                self._record_failure(error_text)
+                retry_after = telegram_retry_after(response) if response.status_code == 429 else 0
+                self._record_failure(error_text, retry_after)
                 return
 
             body = response.json()
@@ -172,6 +180,11 @@ class TelegramUpdatePoller:
         return updates
 
     def process_update(self, update: dict[str, Any]) -> None:
+        update_id = update.get("update_id")
+        if type(update_id) is int and update_id < self.update_offset:
+            return
+        if self._process_widget_query(update):
+            return
         if self._process_message(update):
             return
         self._process_callback(update)
@@ -210,10 +223,24 @@ class TelegramUpdatePoller:
         raise_for_retryable_delivery(response)
         return response
 
-    def _record_failure(self, error_text: str) -> None:
-        should_log, delay = self.backoff.record_failure(self.now(), error_text)
+    def _record_failure(self, error_text: str, retry_after: int = 0) -> None:
+        should_log, delay = self.backoff.record_failure(self.now(), error_text, retry_after)
         if should_log:
             self.log(f"Error processing Telegram updates; retry in {delay}s: {error_text}")
+
+    def _process_widget_query(self, update: dict[str, Any]) -> bool:
+        query = update.get("widget_query")
+        if not isinstance(query, dict):
+            return False
+        if self.widget_handler is None or not self.widget_handler.enabled:
+            return False
+        auth = BotAuth(self.bot_settings, legacy_chat_id=str(self.settings.telegram_chatid))
+        return self.widget_handler.handle_query(
+            query,
+            auth=auth,
+            token=self.settings.telegram_token,
+            timeout=self.settings.telegram_timeout,
+        )
 
     def _process_message(self, update: dict[str, Any]) -> bool:
         message_update = update.get("message") or {}
@@ -229,8 +256,19 @@ class TelegramUpdatePoller:
         if command_name:
             self.log(f"Telegram command update: command={command_name} chat={chat_id} user={user_id}")
         auth = BotAuth(self.bot_settings, legacy_chat_id=str(self.settings.telegram_chatid))
+        if self.widget_handler is not None and self.widget_handler.handle_message(
+            text=text,
+            chat_id=chat_id,
+            user_id=user_id,
+            chat_type=str(chat.get("type", "")),
+            auth=auth,
+            token=self.settings.telegram_token,
+            timeout=self.settings.telegram_timeout,
+        ):
+            return True
         if self.menu_handler is not None and self.menu_handler.handle_message(
             text=text,
+            chat_type=str(chat.get("type", "")),
             chat_id=chat_id,
             user_id=user_id,
             auth=auth,
