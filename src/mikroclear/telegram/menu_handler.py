@@ -63,6 +63,7 @@ class TelegramMenuHandler:
         mangle_handler: MangleMenuAdapter | None = None,
         whitelist_handler: WhitelistMenuAdapter | None = None,
         parental_handler: ParentalMenuAdapter | None = None,
+        widget_handler: Any = None,
         registry: MenuRegistry | None = None,
         log: Callable[[str], None] | None = None,
     ) -> None:
@@ -72,6 +73,7 @@ class TelegramMenuHandler:
         self.mangle_handler = mangle_handler
         self.whitelist_handler = whitelist_handler
         self.parental_handler = parental_handler
+        self.widget_handler = widget_handler
         self.registry = registry or default_menu_registry()
         self.log = log or (lambda _message: None)
 
@@ -150,6 +152,23 @@ class TelegramMenuHandler:
             answer_callback(callback_id, "Функция недоступна", True)
             return True
 
+        if route == "widget":
+            if str(chat.get("type") or "") != "private" or chat_id != user_id:
+                answer_callback(callback_id, "Доступно только в личном чате", True)
+                return True
+            answer_callback(callback_id, "", False)
+            assert self.widget_handler is not None
+            self.widget_handler.handle_message(
+                text="/widget",
+                chat_id=chat_id,
+                user_id=user_id,
+                chat_type="private",
+                auth=auth,
+                token=telegram_token,
+                timeout=timeout,
+            )
+            return True
+
         answer_callback(callback_id, "", False)
         view = self._view_for_route(
             route,
@@ -195,6 +214,15 @@ class TelegramMenuHandler:
             and not (
                 item.item_id == "parental_control"
                 and self.parental_handler is None
+            )
+            and not (
+                item.item_id == "widgets"
+                and (
+                    self.widget_handler is None
+                    or not self.widget_handler.enabled
+                    or not chat_id.isdecimal()
+                    or int(chat_id) <= 0
+                )
             )
         )
 
@@ -251,6 +279,12 @@ class TelegramMenuHandler:
             return self._whitelist_available()
         if route == "parental":
             return self._parental_available()
+        if route == "widget":
+            return bool(
+                self.widget_handler is not None
+                and self.widget_handler.enabled
+                and bot_module_enabled(self.bot_settings, "widgets")
+            )
         return False
 
     def _view_for_route(
