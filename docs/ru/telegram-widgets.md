@@ -61,10 +61,72 @@ WebView: Telegram предоставляет ограниченную среду
 ```bash
 PYTHONPATH=src python -m unittest discover -s tests -p test_telegram_widgets.py
 PYTHONPATH=src python -m unittest discover -s tests
+python -m unittest discover -s tests -p test_telegram_widget_smoke.py
 python -m compileall -q src tests
 ```
 
 В тестах запрещены реальные вызовы Telegram API и RouterOS.
+
+## Локальный smoke-тест на Codex VM — без доступа к SELKS
+
+В этом режиме используется **отдельный тестовый Telegram-бот**. Скрипт не
+читает production-токены из конфигурации Mikro-Clear, не подключается к
+RouterOS и не запускает сервис. Реальный smoke-тест запускается вручную,
+после явного подтверждения.
+
+На VM Codex отдельным worktree, не переключая рабочую ветку проекта:
+
+    cd ~/Projects/Mikro-Clear
+    git status --short
+    git fetch origin
+    git worktree add ../Mikro-Clear-Widgets --detach \
+      origin/feature/telegram-widgets-readonly-v1
+    cd ../Mikro-Clear-Widgets
+    python3 -m venv .venv-widget-smoke
+    source .venv-widget-smoke/bin/activate
+    python -m pip install -e .
+    python -m mikroclear.telegram.widget_smoke
+
+Последняя команда — только offline: проверяет HTML и демонстрационный
+snapshot без каких-либо сетевых запросов.
+
+Для реального Telegram-тестирования:
+
+1. Создать **нового временного** бота через @BotFather и открыть личный
+   чат с ним, отправить /start.
+2. Убедиться, что ни один процесс не использует его getUpdates/webhook.
+3. Ввести токен **только локально в SSH-терминале**. Не передавать его в чат,
+   GitHub, Pull Request или логи.
+4. Запустить команду ниже. Она отправит виджет и начнёт ожидать нажатия
+   «Обновить статус». Показатели тестовые, а не реальные метрики SELKS.
+
+    read -rsp 'Токен нового тестового бота: ' MIKROCLEAR_WIDGET_TEST_BOT_TOKEN
+    echo
+    read -rp 'Ваш личный Telegram chat ID: ' MIKROCLEAR_WIDGET_TEST_CHAT_ID
+    export MIKROCLEAR_WIDGET_TEST_BOT_TOKEN
+    export MIKROCLEAR_WIDGET_TEST_CHAT_ID
+    export MIKROCLEAR_WIDGET_TEST_CONFIRM=YES
+
+    python -m mikroclear.telegram.widget_smoke --live --seconds 120
+
+    unset MIKROCLEAR_WIDGET_TEST_BOT_TOKEN
+    unset MIKROCLEAR_WIDGET_TEST_CHAT_ID
+    unset MIKROCLEAR_WIDGET_TEST_CONFIRM
+
+Успех end-to-end означает, что реально пришло сообщение Widget,
+кнопка «Обновить статус» вызвала widget_query, бот ответил
+answerWidgetQuery, а клиент отобразил обновлённые данные. После выхода
+из smoke-теста нажатие кнопки больше не будет обслуживаться: тестовый
+listener остановлен. Продакшен-бот пока не тестируется.
+
+**Скрипт откажется работать**, если не указан явный тестовый токен, указан
+не личный chat ID, токен совпадает с заданным production-токеном, не
+установлен флаг подтверждения или у тестового бота уже настроен webhook.
+Он не удаляет webhook и не меняет bot settings.
+
+Если getUpdates сообщает HTTP 409, значит с тем же тестовым ботом
+уже работает другой poller; остановите конфликтующий тестовый процесс,
+а не меняйте текущий production Mikro-Clear.
 
 ## Развёртывание
 
