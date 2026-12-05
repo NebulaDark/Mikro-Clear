@@ -148,6 +148,11 @@ class RuntimeProviders:
             audit=self.audit,
             log=log,
         )
+        self.widget_handler = TelegramStatusWidgetHandler(
+            bot_settings=self.bot_settings,
+            status_snapshot_factory=self.build_status_snapshot,
+            log=log,
+        )
         self.menu_handler = TelegramMenuHandler(
             self.settings,
             bot_settings=self.bot_settings,
@@ -155,6 +160,7 @@ class RuntimeProviders:
             mangle_handler=self.mangle_handler,
             whitelist_handler=self.whitelist_handler,
             parental_handler=self.parental_handler,
+            widget_handler=self.widget_handler,
             log=log,
         )
         self.pipeline = AlertPipeline(
@@ -168,11 +174,6 @@ class RuntimeProviders:
             now=time,
             log=log,
             debug_log=self.debug_log,
-        )
-        self.widget_handler = TelegramStatusWidgetHandler(
-            bot_settings=self.bot_settings,
-            status_snapshot_factory=self.build_status_snapshot,
-            log=log,
         )
         self.poller = TelegramUpdatePoller(
             self.settings,
